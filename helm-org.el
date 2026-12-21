@@ -303,6 +303,14 @@ Get PARENTS as well when specified."
                        (and (boundp 'org-outline-path-cache)
                             (setq org-outline-path-cache nil))
                        (cl-loop with width = (window-width (helm-window))
+                                with old-outline-path-p =
+                                (when (and helm-org-format-outline-path
+                                           (not parents))
+                                  (if (fboundp 'func-arity)
+                                      (let ((max (cdr (func-arity #'org-get-outline-path))))
+                                        (or (eq max 'many)
+                                            (and (integerp max) (>= max 3))))
+                                    t))
                                 while (funcall search-fn)
                                 for beg = (point-at-bol)
                                 for end = (point-at-eol)
@@ -317,16 +325,25 @@ Get PARENTS as well when specified."
                                 collect (propertize
                                          (if helm-org-format-outline-path
                                              (org-format-outline-path
-                                              ;; org-get-outline-path changed in signature and behaviour since org's
-                                              ;; commit 105a4466971. Let's fall-back to the new version in case
-                                              ;; of wrong-number-of-arguments error.
-                                              (condition-case nil
-                                                  (append (apply #'org-get-outline-path
-                                                                 (unless parents
-                                                                   (list t level heading)))
-                                                          (list heading))
-                                                (wrong-number-of-arguments
-                                                 (org-get-outline-path t t)))
+                                              ;; `org-get-outline-path' changed signature and
+                                              ;; behaviour in Org 9 (commit 105a4466971) from 3
+                                              ;; optional args to 2.  Detect arity once instead of
+                                              ;; signaling `wrong-number-of-arguments' per heading.
+                                              (cond
+                                               (parents
+                                                (append (org-get-outline-path)
+                                                        (list heading)))
+                                               (old-outline-path-p
+                                                (condition-case nil
+                                                    (append (funcall
+                                                             (symbol-function 'org-get-outline-path)
+                                                             t level heading)
+                                                            (list heading))
+                                                  (wrong-number-of-arguments
+                                                   (setq old-outline-path-p nil)
+                                                   (org-get-outline-path t t))))
+                                               (t
+                                                (org-get-outline-path t t)))
                                               width file)
                                            (if file
                                                (concat file (funcall match-fn  0))
@@ -339,34 +356,42 @@ Get PARENTS as well when specified."
   "Indent headings and hide leading stars displayed in the helm buffer.
 If `org-startup-indented' and `org-hide-leading-stars' are nil, do
 nothing to CANDIDATES."
-  (cl-loop for disp in candidates collect
-           (helm-org-indent-headings-1 disp)))
+  (let ((foreground (and candidates
+                         (not helm-org-headings-fontify)
+                         (with-helm-current-buffer org-hide-leading-stars)
+                         (or (org-find-invisible-foreground) 'none))))
+    (cl-loop for disp in candidates collect
+             (helm-org-indent-headings-1 disp foreground))))
 
-(defun helm-org-indent-headings-1 (candidate)
+(defun helm-org-indent-headings-1 (candidate &optional foreground)
   (if helm-org-headings-fontify
       (if (string-match "^\\(\\**\\)\\(\\* \\)\\(.*\n?\\)" candidate)
           (replace-match "\\1\\2\\3" t nil candidate)
         candidate)
     (if (string-match "^\\(\\**\\)\\(\\* \\)\\(.*\n?\\)" candidate)
-        (let ((foreground (org-find-invisible-foreground)))
-          (with-helm-current-buffer
-            (cond
-             ;; org-startup-indented is t, and org-hide-leading-stars is t
-             ;; Or: #+STARTUP: indent hidestars. Note that
-             ;; org-indent-mode when enabled set locally
-             ;; org-hide-leading-stars to t.
-             (org-hide-leading-stars
+        (with-helm-current-buffer
+          (cond
+           ;; org-startup-indented is t, and org-hide-leading-stars is t
+           ;; Or: #+STARTUP: indent hidestars. Note that
+           ;; org-indent-mode when enabled set locally
+           ;; org-hide-leading-stars to t.
+           (org-hide-leading-stars
+            (let ((foreground (cond
+                               ((eq foreground 'none) nil)
+                               (foreground)
+                               (t (save-match-data
+                                    (org-find-invisible-foreground))))))
               (with-helm-buffer
                 (replace-match
                  (format "%s\\2\\3"
                          (propertize (replace-match "\\1" t nil candidate)
                                      'face `(:foreground ,foreground)))
-                 t nil candidate)))
-             ;; org-startup-indented is nil, and org-hide-leading-stars is nil
-             ;; Or: #+STARTUP: noindent showstars
-             (t
-              (with-helm-buffer
-                (replace-match "\\1\\2\\3" t nil candidate))))))
+                 t nil candidate))))
+           ;; org-startup-indented is nil, and org-hide-leading-stars is nil
+           ;; Or: #+STARTUP: noindent showstars
+           (t
+            (with-helm-buffer
+              (replace-match "\\1\\2\\3" t nil candidate)))))
       candidate)))
 
 (defun helm-org-insert-link-to-heading-at-marker (marker)
